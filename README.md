@@ -10,7 +10,7 @@ Only source changes are render_resource/pipeline_cache.rs and
 renderer/render_device.rs in bevy_render, and upscaling/mod.rs in
 bevy_core_pipeline. Cargo's normalized manifests are retained; registry
 metadata, original per-crate lockfiles and workspace manifests are omitted.
-The root Cargo.lock pins dependencies. No registry cache files are modified.
+Purge’s Cargo.lock pins application dependencies. No registry cache files are modified.
 
 Changes: enable Bevy's worker task on macOS; stage shader updates with
 try_lock instead of blocking extraction; keep the last working pipeline for
@@ -23,9 +23,9 @@ this is not permission to reuse a pipeline across resource-layout changes.
 
 bevy_render has an isolated test workspace: its upstream test dependencies
 and tests never enter Purge's default workspace gate. Its own lockfile pins
-those development-only dependencies; just pipeline-deps refreshes it explicitly.
-just pipeline-unit checks native worker dispatch and fallback compatibility
-without a GPU, sharing target/ build artifacts. The formatting config retains
+those development-only dependencies; `just lock` refreshes it explicitly.
+`just check` checks native worker dispatch and fallback compatibility
+without a GPU. The formatting config retains
 upstream's 2021 style edition.
 just pipeline-surprise is GPU acceptance and must be supervised on this Mac.
 PURGE_GPU=off remains mandatory for agents.
@@ -34,3 +34,33 @@ Retire the snapshots when upstream provides these behaviors, after the
 readiness tests pass. Follow Bevy #10812, #26151, #26152 and wgpu #3794.
 These changes do not establish that driver compilation is free of contention,
 that every future variant is warmed, or that the earlier GPU freeze is fixed.
+
+## Upgrading Bevy
+
+Keep the upstream release pristine and our source delta in `tools/rendering.patch`.
+Use Cargo’s cached official release archives (normalized manifests preserve
+registry dependencies rather than accidentally pulling the entire Bevy Git workspace).
+From this repository, run:
+
+```
+just repatch VERSION NEW_DIRECTORY CARGO_REGISTRY_SOURCE_DIRECTORY
+```
+
+This refuses an existing destination, checks both versions, records registry
+checksums in UPSTREAM.json, and requires the complete patch to apply before
+creating the candidate. It never modifies the current checkout or registry.
+If upstream changes conflict, edit the minimal delta against that release;
+do not carry old crate files forward. If upstream implements a behavior,
+remove that hunk and retain its regression coverage. Regenerate the source
+patch from pristine upstream after any fix so this command stays authoritative.
+
+In the candidate run `just lock` and `just check`. Review the source diff,
+manifest/lock changes, upstream pipeline-cache ownership and readiness behavior.
+In Purge update both patch revisions together and the Bevy family, verify no
+unused patches or duplicate Bevy families, and run PURGE_GPU=off just check.
+Only Tyler runs pipeline-surprise and cold-start/frame-time acceptance on this
+Mac. A clean patch application and CPU checks do not establish GPU correctness.
+Publish a reviewed revision and pin its commit; never track a moving branch.
+Retire individual hunks as upstream supplies them, then remove the fork entirely.
+Patch releases are prompt updates; pre-1.0 minor releases still need plugin/API
+migration. The patch is not a reason to stay on an old release.
