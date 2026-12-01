@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGES = ('bevy_render', 'bevy_core_pipeline')
+PACKAGES = ('bevy_render', 'bevy_core_pipeline', 'bevy_solari')
 
 
 def prepare(source, version, output):

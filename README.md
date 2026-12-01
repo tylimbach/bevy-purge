@@ -1,10 +1,12 @@
 # Bevy rendering patch
 
-Source snapshots: crates.io bevy_render 0.20.1 and bevy_core_pipeline 0.20.1,
-including their MIT and Apache licenses. Registry archive checksums:
+Source snapshots: crates.io bevy_render 0.20.1, bevy_core_pipeline 0.20.1 and
+bevy_solari 0.20.1, including their MIT and Apache licenses. Registry archive
+checksums:
 
 - bevy_render: 0c74591faf8ff1b84beb59e93f05b233a03c62d1cbc446874bd2231b72dde184
 - bevy_core_pipeline: 2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf
+- bevy_solari: 17e09260dd2001f2aeccc671a27ca71fc78f4da211a128596f1014e44424960b
 
 Only source changes are render_resource/pipeline_cache.rs and
 renderer/render_device.rs in bevy_render, and upscaling/mod.rs in
@@ -46,7 +48,7 @@ From this repository, run:
 just repatch VERSION NEW_DIRECTORY CARGO_REGISTRY_SOURCE_DIRECTORY
 ```
 
-This refuses an existing destination, checks both versions, records registry
+This refuses an existing destination, checks every version, records registry
 checksums in UPSTREAM.json, and requires the complete patch to apply before
 creating the candidate. It never modifies the current checkout or registry.
 If upstream changes conflict, edit the minimal delta against that release;
@@ -56,7 +58,7 @@ patch from pristine upstream after any fix so this command stays authoritative.
 
 In the candidate run `just lock` and `just check`. Review the source diff,
 manifest/lock changes, upstream pipeline-cache ownership and readiness behavior.
-In Purge update both patch revisions together and the Bevy family, verify no
+In Purge update every patch revision together and the Bevy family, verify no
 unused patches or duplicate Bevy families, and run PURGE_GPU=off just check.
 Only Tyler runs pipeline-surprise and cold-start/frame-time acceptance on this
 Mac. A clean patch application and CPU checks do not establish GPU correctness.
