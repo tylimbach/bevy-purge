@@ -369,3 +369,234 @@
  
              commands
                  .entity(entity)
+--- upstream/bevy_solari/src/realtime/mod.rs
++++ patched/bevy_solari/src/realtime/mod.rs
+@@ -3,7 +3,10 @@
+ mod prepare;
+ 
+ use crate::{
+-    scene::{prepare_raytracing_scene_resources, RaytracingSceneBindings},
++    scene::{
++        prepare_raytracing_scene_resources, RaytracingSceneBindings,
++        RaytracingSceneNeedsPreviousFrameData,
++    },
+     SolariPlugins,
+ };
+ use bevy_app::{App, Plugin, PostUpdate};
+@@ -20,16 +23,19 @@
+ use bevy_ecs::{
+     component::Component,
+     entity::Entity,
+-    query::Has,
++    query::{Has, With},
+     reflect::ReflectComponent,
+-    schedule::IntoScheduleConfigs,
++    schedule::{
++        common_conditions::{any_with_component, resource_exists},
++        IntoScheduleConfigs, SystemCondition,
++    },
+     system::{Commands, Query},
+ };
+ use bevy_pbr::DefaultOpaqueRendererMethod;
+ use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+ use bevy_render::{
+-    init_gpu_resource, renderer::RenderDevice, ExtractSchedule, Render, RenderApp, RenderStartup,
+-    RenderSystems,
++    init_gpu_resource, renderer::RenderDevice, Extract, ExtractSchedule, Render, RenderApp,
++    RenderStartup, RenderSystems,
+ };
+ use bevy_shader::load_shader_library;
+ use extract::extract_solari_lighting;
+@@ -76,19 +82,31 @@
+             return;
+         }
+ 
+-        app.add_systems(PostUpdate, manage_prepass_double_buffers);
++        // Purge: nothing runs until a camera has `SolariLighting`.
++        app.add_systems(
++            PostUpdate,
++            manage_prepass_double_buffers.run_if(any_with_component::<SolariLighting>),
++        );
+ 
++        let in_use = any_with_component::<SolariLighting>;
+         app.sub_app_mut(RenderApp)
+             .add_systems(
+                 RenderStartup,
+                 init_solari_lighting_pipelines.after(init_gpu_resource::<RaytracingSceneBindings>),
+             )
+-            .add_systems(ExtractSchedule, extract_solari_lighting)
+             .add_systems(
++                ExtractSchedule,
++                extract_solari_lighting.run_if(solari_lighting_in_either_world),
++            )
++            .add_systems(
+                 Render,
+                 (
+-                    prepare_solari_lighting_resources,
++                    prepare_solari_lighting_resources.run_if(in_use),
+                     setup_raytracing_scene_needs_previous_frame_data
++                        .run_if(
++                            in_use
++                                .or_else(resource_exists::<RaytracingSceneNeedsPreviousFrameData>),
++                        )
+                         .before(prepare_raytracing_scene_resources),
+                 )
+                     .in_set(RenderSystems::PrepareResources),
+@@ -102,6 +120,15 @@
+     }
+ }
+ 
++/// Purge: whether a camera has `SolariLighting` in the main world, or had it in the render world
++/// (so its removal is extracted).
++fn solari_lighting_in_either_world(
++    main: Extract<Query<(), With<SolariLighting>>>,
++    render: Query<(), With<SolariLighting>>,
++) -> bool {
++    !main.is_empty() || !render.is_empty()
++}
++
+ /// A component for a 3d camera entity to enable the Solari raytraced lighting system.
+ ///
+ /// Must be used with `CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)`, and
+--- upstream/bevy_solari/src/scene/extract.rs
++++ patched/bevy_solari/src/scene/extract.rs
+@@ -136,6 +136,17 @@
+     render_materials.changed.clear();
+     render_materials.removed.clear();
+ 
++    // Purge: this runs only while a `RaytracingMesh3d` exists, so fresh state (the first use, or
++    // after the scene was released) takes every material as it is now, events included.
++    if render_materials.materials.is_empty() {
++        events.clear();
++        for (id, material) in main_materials.iter() {
++            render_materials.materials.insert(id, material.clone());
++            render_materials.changed.push(id);
++        }
++        return;
++    }
++
+     for event in events.read() {
+         match event {
+             AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+--- upstream/bevy_solari/src/scene/mod.rs
++++ patched/bevy_solari/src/scene/mod.rs
+@@ -11,7 +11,16 @@
+ 
+ use crate::SolariPlugins;
+ use bevy_app::{App, Plugin};
+-use bevy_ecs::schedule::IntoScheduleConfigs;
++use bevy_ecs::{
++    query::With,
++    resource::Resource,
++    schedule::{
++        common_conditions::{not, resource_exists},
++        IntoScheduleConfigs, SystemCondition,
++    },
++    system::Query,
++    world::{FromWorld, World},
++};
+ use bevy_render::{
+     mesh::{
+         allocator::{allocate_and_free_meshes, MeshAllocatorSettings},
+@@ -19,8 +28,8 @@
+     },
+     render_asset::prepare_assets,
+     render_resource::{update_sparse_buffers, BufferUsages},
+-    renderer::{RenderDevice, RenderGraph, RenderGraphSystems},
+-    ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
++    renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue},
++    Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
+ };
+ use binder::{
+     build_raytracing_tlas, prepare_raytracing_scene_bind_group, TlasInstanceSetupPipeline,
+@@ -76,11 +85,27 @@
+                     extract_raytracing_scene_meshes_and_materials,
+                     extract_raytracing_material_assets,
+                     extract_raytracing_environment_map_light,
+-                ),
++                )
++                    .run_if(raytracing_meshes_in_either_world),
+             )
++            // Purge: nothing of the scene runs while no `RaytracingMesh3d` exists, and its state
++            // is made the first frame one does and dropped when the last one goes.
+             .add_systems(
+                 Render,
+                 (
++                    release_raytracing_scene.run_if(
++                        resource_exists::<RaytracingSceneInUse>.and_then(not(scene_in_use)),
++                    ),
++                    begin_raytracing_scene.run_if(
++                        scene_in_use.and_then(not(resource_exists::<RaytracingSceneInUse>)),
++                    ),
++                )
++                    .in_set(RenderSystems::PrepareAssets)
++                    .before(prepare_raytracing_blas),
++            )
++            .add_systems(
++                Render,
++                (
+                     prepare_raytracing_blas
+                         .in_set(RenderSystems::PrepareAssets)
+                         .before(prepare_assets::<RenderMesh>)
+@@ -90,7 +115,8 @@
+                         .after(prepare_raytracing_blas),
+                     prepare_raytracing_scene_resources.in_set(RenderSystems::PrepareResources),
+                     prepare_raytracing_scene_bind_group.in_set(RenderSystems::PrepareBindGroups),
+-                ),
++                )
++                    .run_if(scene_in_use),
+             )
+             .add_systems(
+                 RenderGraph,
+@@ -99,7 +125,50 @@
+                         .after(update_sparse_buffers)
+                         .in_set(RenderGraphSystems::Begin),
+                     delete_raytracing_blas.in_set(RenderGraphSystems::Finish),
+-                ),
++                )
++                    .run_if(scene_in_use),
+             );
+     }
+ }
++
++/// Purge: present while the scene's state was made for a `RaytracingMesh3d`.
++#[derive(Resource)]
++struct RaytracingSceneInUse;
++
++/// Purge: whether the render world holds a `RaytracingMesh3d`.
++fn scene_in_use(instances: Query<(), With<RaytracingMesh3d>>) -> bool {
++    !instances.is_empty()
++}
++
++/// Purge: whether either world holds a `RaytracingMesh3d` (the render world's, so that removing
++/// the last one is extracted).
++fn raytracing_meshes_in_either_world(
++    main: Extract<Query<(), With<RaytracingMesh3d>>>,
++    render: Query<(), With<RaytracingMesh3d>>,
++) -> bool {
++    !main.is_empty() || !render.is_empty()
++}
++
++/// Purge: the first frame a `RaytracingMesh3d` exists, marks the scene's state as in use.
++fn begin_raytracing_scene(world: &mut World) {
++    world.insert_resource(RaytracingSceneInUse);
++}
++
++/// Purge: the frame the last `RaytracingMesh3d` is gone, drops every acceleration structure,
++/// buffer and mirrored material once the GPU is done with them, leaving fresh state for the next
++/// use. A removal read after it finds no instance and is skipped.
++fn release_raytracing_scene(world: &mut World) {
++    world.remove_resource::<RaytracingSceneInUse>();
++    let held = (
++        world.remove_resource::<RaytracingSceneBindings>(),
++        world.remove_resource::<BlasManager>(),
++        world.remove_resource::<StandardMaterialAssets>(),
++    );
++    let fresh = RaytracingSceneBindings::from_world(world);
++    world.insert_resource(fresh);
++    world.init_resource::<BlasManager>();
++    world.init_resource::<StandardMaterialAssets>();
++    world
++        .resource::<RenderQueue>()
++        .on_submitted_work_done(move || drop(held));
++}

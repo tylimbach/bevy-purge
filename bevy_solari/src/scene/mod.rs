@@ -11,7 +11,16 @@ pub use types::RaytracingMesh3d;
 
 use crate::SolariPlugins;
 use bevy_app::{App, Plugin};
-use bevy_ecs::schedule::IntoScheduleConfigs;
+use bevy_ecs::{
+    query::With,
+    resource::Resource,
+    schedule::{
+        common_conditions::{not, resource_exists},
+        IntoScheduleConfigs, SystemCondition,
+    },
+    system::Query,
+    world::{FromWorld, World},
+};
 use bevy_render::{
     mesh::{
         allocator::{allocate_and_free_meshes, MeshAllocatorSettings},
@@ -19,8 +28,8 @@ use bevy_render::{
     },
     render_asset::prepare_assets,
     render_resource::{update_sparse_buffers, BufferUsages},
-    renderer::{RenderDevice, RenderGraph, RenderGraphSystems},
-    ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
+    renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue},
+    Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
 };
 use binder::{
     build_raytracing_tlas, prepare_raytracing_scene_bind_group, TlasInstanceSetupPipeline,
@@ -76,7 +85,23 @@ impl Plugin for RaytracingScenePlugin {
                     extract_raytracing_scene_meshes_and_materials,
                     extract_raytracing_material_assets,
                     extract_raytracing_environment_map_light,
-                ),
+                )
+                    .run_if(raytracing_meshes_in_either_world),
+            )
+            // Purge: nothing of the scene runs while no `RaytracingMesh3d` exists, and its state
+            // is made the first frame one does and dropped when the last one goes.
+            .add_systems(
+                Render,
+                (
+                    release_raytracing_scene.run_if(
+                        resource_exists::<RaytracingSceneInUse>.and_then(not(scene_in_use)),
+                    ),
+                    begin_raytracing_scene.run_if(
+                        scene_in_use.and_then(not(resource_exists::<RaytracingSceneInUse>)),
+                    ),
+                )
+                    .in_set(RenderSystems::PrepareAssets)
+                    .before(prepare_raytracing_blas),
             )
             .add_systems(
                 Render,
@@ -90,7 +115,8 @@ impl Plugin for RaytracingScenePlugin {
                         .after(prepare_raytracing_blas),
                     prepare_raytracing_scene_resources.in_set(RenderSystems::PrepareResources),
                     prepare_raytracing_scene_bind_group.in_set(RenderSystems::PrepareBindGroups),
-                ),
+                )
+                    .run_if(scene_in_use),
             )
             .add_systems(
                 RenderGraph,
@@ -99,7 +125,50 @@ impl Plugin for RaytracingScenePlugin {
                         .after(update_sparse_buffers)
                         .in_set(RenderGraphSystems::Begin),
                     delete_raytracing_blas.in_set(RenderGraphSystems::Finish),
-                ),
+                )
+                    .run_if(scene_in_use),
             );
     }
+}
+
+/// Purge: present while the scene's state was made for a `RaytracingMesh3d`.
+#[derive(Resource)]
+struct RaytracingSceneInUse;
+
+/// Purge: whether the render world holds a `RaytracingMesh3d`.
+fn scene_in_use(instances: Query<(), With<RaytracingMesh3d>>) -> bool {
+    !instances.is_empty()
+}
+
+/// Purge: whether either world holds a `RaytracingMesh3d` (the render world's, so that removing
+/// the last one is extracted).
+fn raytracing_meshes_in_either_world(
+    main: Extract<Query<(), With<RaytracingMesh3d>>>,
+    render: Query<(), With<RaytracingMesh3d>>,
+) -> bool {
+    !main.is_empty() || !render.is_empty()
+}
+
+/// Purge: the first frame a `RaytracingMesh3d` exists, marks the scene's state as in use.
+fn begin_raytracing_scene(world: &mut World) {
+    world.insert_resource(RaytracingSceneInUse);
+}
+
+/// Purge: the frame the last `RaytracingMesh3d` is gone, drops every acceleration structure,
+/// buffer and mirrored material once the GPU is done with them, leaving fresh state for the next
+/// use. A removal read after it finds no instance and is skipped.
+fn release_raytracing_scene(world: &mut World) {
+    world.remove_resource::<RaytracingSceneInUse>();
+    let held = (
+        world.remove_resource::<RaytracingSceneBindings>(),
+        world.remove_resource::<BlasManager>(),
+        world.remove_resource::<StandardMaterialAssets>(),
+    );
+    let fresh = RaytracingSceneBindings::from_world(world);
+    world.insert_resource(fresh);
+    world.init_resource::<BlasManager>();
+    world.init_resource::<StandardMaterialAssets>();
+    world
+        .resource::<RenderQueue>()
+        .on_submitted_work_done(move || drop(held));
 }

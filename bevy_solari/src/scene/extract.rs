@@ -136,6 +136,17 @@ pub fn extract_raytracing_material_assets(
     render_materials.changed.clear();
     render_materials.removed.clear();
 
+    // Purge: this runs only while a `RaytracingMesh3d` exists, so fresh state (the first use, or
+    // after the scene was released) takes every material as it is now, events included.
+    if render_materials.materials.is_empty() {
+        events.clear();
+        for (id, material) in main_materials.iter() {
+            render_materials.materials.insert(id, material.clone());
+            render_materials.changed.push(id);
+        }
+        return;
+    }
+
     for event in events.read() {
         match event {
             AssetEvent::Added { id } | AssetEvent::Modified { id } => {

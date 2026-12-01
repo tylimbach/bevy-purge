@@ -3,7 +3,10 @@ mod node;
 mod prepare;
 
 use crate::{
-    scene::{prepare_raytracing_scene_resources, RaytracingSceneBindings},
+    scene::{
+        prepare_raytracing_scene_resources, RaytracingSceneBindings,
+        RaytracingSceneNeedsPreviousFrameData,
+    },
     SolariPlugins,
 };
 use bevy_app::{App, Plugin, PostUpdate};
@@ -20,16 +23,19 @@ use bevy_core_pipeline::{
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    query::Has,
+    query::{Has, With},
     reflect::ReflectComponent,
-    schedule::IntoScheduleConfigs,
+    schedule::{
+        common_conditions::{any_with_component, resource_exists},
+        IntoScheduleConfigs, SystemCondition,
+    },
     system::{Commands, Query},
 };
 use bevy_pbr::DefaultOpaqueRendererMethod;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
-    init_gpu_resource, renderer::RenderDevice, ExtractSchedule, Render, RenderApp, RenderStartup,
-    RenderSystems,
+    init_gpu_resource, renderer::RenderDevice, Extract, ExtractSchedule, Render, RenderApp,
+    RenderStartup, RenderSystems,
 };
 use bevy_shader::load_shader_library;
 use extract::extract_solari_lighting;
@@ -76,19 +82,31 @@ impl Plugin for SolariLightingPlugin {
             return;
         }
 
-        app.add_systems(PostUpdate, manage_prepass_double_buffers);
+        // Purge: nothing runs until a camera has `SolariLighting`.
+        app.add_systems(
+            PostUpdate,
+            manage_prepass_double_buffers.run_if(any_with_component::<SolariLighting>),
+        );
 
+        let in_use = any_with_component::<SolariLighting>;
         app.sub_app_mut(RenderApp)
             .add_systems(
                 RenderStartup,
                 init_solari_lighting_pipelines.after(init_gpu_resource::<RaytracingSceneBindings>),
             )
-            .add_systems(ExtractSchedule, extract_solari_lighting)
+            .add_systems(
+                ExtractSchedule,
+                extract_solari_lighting.run_if(solari_lighting_in_either_world),
+            )
             .add_systems(
                 Render,
                 (
-                    prepare_solari_lighting_resources,
+                    prepare_solari_lighting_resources.run_if(in_use),
                     setup_raytracing_scene_needs_previous_frame_data
+                        .run_if(
+                            in_use
+                                .or_else(resource_exists::<RaytracingSceneNeedsPreviousFrameData>),
+                        )
                         .before(prepare_raytracing_scene_resources),
                 )
                     .in_set(RenderSystems::PrepareResources),
@@ -100,6 +118,15 @@ impl Plugin for SolariLightingPlugin {
                     .in_set(Core3dSystems::MainPass),
             );
     }
+}
+
+/// Purge: whether a camera has `SolariLighting` in the main world, or had it in the render world
+/// (so its removal is extracted).
+fn solari_lighting_in_either_world(
+    main: Extract<Query<(), With<SolariLighting>>>,
+    render: Query<(), With<SolariLighting>>,
+) -> bool {
+    !main.is_empty() || !render.is_empty()
 }
 
 /// A component for a 3d camera entity to enable the Solari raytraced lighting system.
