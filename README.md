@@ -11,7 +11,7 @@ licenses. Registry archive checksums:
 
 Only source changes are render_resource/pipeline_cache.rs and
 renderer/render_device.rs in bevy_render, upscaling/mod.rs in
-bevy_core_pipeline, and the files each bevy_solari section below names. Cargo's normalized manifests are retained; registry
+bevy_core_pipeline, and the files each bevy_solari and bevy_gltf section below names. Cargo's normalized manifests are retained; registry
 metadata, original per-crate lockfiles and workspace manifests are omitted.
 Purge’s Cargo.lock pins application dependencies. No registry cache files are modified.
 
@@ -99,6 +99,22 @@ condition each system on the same two tests (a view with `SolariLighting`; a
 `RaytracingMesh3d` in the render world, or in either world for extractors);
 release the scene's state when the last instance goes; take materials whole
 when the state is fresh. Search the old patch for `Purge:` to see every place.
+
+## bevy_gltf: a model's textures load in turn, not in an IO pool scope
+
+`GltfLoader::load_gltf` loaded a glTF's textures, when it had two or more,
+in `IoTaskPool::get().scope(..)`. The scope blocks its thread, and an IO
+thread waiting there runs the pool's next queued task: often another
+glTF's load, which opens its own scope. Loads nest, about 20 KiB each,
+until the thread's stack overflows and the process aborts (bevy#15271;
+the general case is bevy#21954). The change, upstream's pull request
+bevy#26589 as it stands, always takes the loader's serial path: a
+model's textures load one after another on its own task, and other
+models still load in parallel. Only `src/loader/mod.rs` changes.
+
+**Reapplying on a new release:** drop it if the release has bevy#26589
+or another fix for bevy#15271; else remove the texture scope again so
+every glTF takes the serial branch.
 
 ## Upgrading Bevy
 
