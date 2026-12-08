@@ -1,12 +1,13 @@
 # Bevy rendering patch
 
-Source snapshots: crates.io bevy_render 0.20.1, bevy_core_pipeline 0.20.1 and
-bevy_solari 0.20.1, including their MIT and Apache licenses. Registry archive
-checksums:
+Source snapshots: crates.io bevy_render 0.20.1, bevy_core_pipeline 0.20.1,
+bevy_solari 0.20.1 and bevy_gltf 0.20.1, including their MIT and Apache
+licenses. Registry archive checksums:
 
 - bevy_render: 0c74591faf8ff1b84beb59e93f05b233a03c62d1cbc446874bd2231b72dde184
 - bevy_core_pipeline: 2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf
 - bevy_solari: 17e09260dd2001f2aeccc671a27ca71fc78f4da211a128596f1014e44424960b
+- bevy_gltf: 704ec362cc84b5e55e894cbf7500926728ae78aa465da576586185b2f1dce76e
 
 Only source changes are render_resource/pipeline_cache.rs and
 renderer/render_device.rs in bevy_render, upscaling/mod.rs in
